@@ -232,6 +232,27 @@ nav button#fab{border-radius:50%;justify-content:center}
 .track i{background:var(--c,var(--mint))}
 .day-one .block.short .tag{position:absolute;right:38px;top:8px;width:6px;height:6px;padding:0;margin:0;font-size:0;background:var(--ink)}
 .week .block b{display:block;white-space:nowrap;overflow:hidden}
+
+/* ---------- tasks and countdowns ---------- */
+.tick{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;border:2px solid var(--c,var(--ink));background:#fff;margin-right:8px;vertical-align:-6px;cursor:pointer;font-size:13px;font-weight:700;line-height:1;position:relative}
+.tick::before{content:"";position:absolute;inset:-9px}
+.tick.on{background:var(--mint);border-color:var(--mint)}
+.tick.on::after{content:"✓"}
+.block .tick{width:15px;height:15px;font-size:10px;margin-right:5px;vertical-align:-3px}
+.block.short .tick::before{inset:-3px}
+.week .block .tick{display:none}
+.done .what,.block.done b{text-decoration:line-through}
+.chip.done{color:var(--soft)}
+.overdue{color:#b4442f;font-weight:700}
+.cover em{flex:none;-webkit-line-clamp:2}
+.cover b{font-size:50px}
+#allday .chip{display:inline-flex;align-items:center}
+#todo,#countdowns{padding:26px 22px 0}
+#todo:empty,#countdowns:empty{display:none}
+#todo .item{display:flex;align-items:center;gap:4px;margin-top:8px;margin-bottom:0}
+.count{display:flex;justify-content:space-between;align-items:center;width:100%;gap:12px;border-bottom:1px solid var(--line);border-radius:0;padding:10px 0;text-align:left;font-weight:700}
+.count b{font:700 30px/1 var(--serif);white-space:nowrap}
+.count b small{font:600 13px 'Figtree',sans-serif;color:var(--soft);margin-left:4px}
 </style>
 </head>
 <body>
@@ -249,6 +270,8 @@ nav button#fab{border-radius:50%;justify-content:center}
       <div id="presets"></div>
       <button class="title" id="toUpcoming"><h2>Next up</h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6"/></svg></button>
       <div id="nextUp"></div>
+      <div id="todo"></div>
+      <div id="countdowns"></div>
       <div id="tiles"></div>
     </section>
     <section class="screen" id="calendar" hidden>
@@ -298,6 +321,7 @@ nav button#fab{border-radius:50%;justify-content:center}
     <button class="solid" id="add" aria-label="Add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
   </div>
   <div id="preview" class="soft" aria-live="polite"></div>
+  <button class="chip" id="asTask" aria-pressed="false" style="margin-top:8px">Make it a task</button>
 </div>
 <nav>
   <button id="navHome" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Home</button>
@@ -320,6 +344,8 @@ nav button#fab{border-radius:50%;justify-content:center}
       <option value="week">Every week</option><option value="fortnight">Every 2 weeks</option><option value="month">Every month</option><option value="year">Every year</option>
     </select></label>
     <label>Repeat until (optional)<input id="eUntil" type="date"></label>
+    <label class="check"><input type="checkbox" id="eTask">A task I can tick off</label>
+    <label class="check"><input type="checkbox" id="eCount">Count down to it on Home</label>
     <label class="check" id="eAllRow"><input type="checkbox" id="eAll">Apply to all repeats (save or delete)</label>
     <div class="row spread">
       <button type="button" id="eDelete">Delete</button>
@@ -388,6 +414,8 @@ function toMinutes(h, m, ap) {
 
 function parse(line) {
   let text = ' ' + line.trim() + ' ', date = null, s = null, e = null, repeat = null, until = null;
+  const task = /\b(due|todo|to-do|task|hw|homework)\b/i.test(text);
+  text = text.replace(/\b(due(?:\s+(?:on|by))?|todo:?|to-do:?|task:)(?=\s)/gi, ' ');
   // Runs a pattern once; removes the match only if the handler accepts it
   const take = (re, fn) => {
     for (const m of text.matchAll(new RegExp(re, 'gi'))) {
@@ -463,13 +491,14 @@ function parse(line) {
   const title = text.replace(/\s+/g, ' ').trim().replace(/\s+(on|at|from)$/i, '').replace(/^(on|at)\s+/i, '');
   let start = date || now;
   if (repeat === 'weekday') while (start.getDay() % 6 === 0) start = addDays(start, 1);
-  return { title, date: key(start), s, e, ...(repeat && { rep: repeat }), ...(repeat && until && { until }) };
+  return { title, date: key(start), s, e, ...(repeat && { rep: repeat }), ...(repeat && until && { until }), ...(task && { task: true }) };
 }
 
 /* ---------- repeating events ---------- */
 const REP_TEXT = { day:'every day', weekday:'every weekday', week:'every week', fortnight:'every 2 weeks', month:'every month', year:'every year' };
+const isLate = ev => ev.task && !ev.done && !ev.rep && ev.date < key(today());
 function occurs(ev, k) {
-  if (!ev.rep) return ev.date === k;
+  if (!ev.rep) return (isLate(ev) ? key(today()) : ev.date) === k;
   if (k < ev.date || (ev.until && k > ev.until) || ev.ex?.includes(k)) return false;
   const a = fromKey(ev.date), b = fromKey(k), days = Math.round((b - a) / 864e5);
   switch (ev.rep) {
@@ -481,17 +510,22 @@ function occurs(ev, k) {
     default: return a.getDate() === b.getDate() && a.getMonth() === b.getMonth();
   }
 }
-const onIn = (list, k) => list.filter(x => occurs(x, k)).map(x => ({ ...x, date: k })).sort(byTime);
+const instance = (x, k) => ({ ...x, date: k,
+  ...(x.task && x.rep && { done: !!x.doneDays?.includes(k) }),
+  ...(isLate(x) && { due: x.date }) });
+const onIn = (list, k) => list.filter(x => occurs(x, k)).map(x => instance(x, k)).sort(byTime);
 const on = k => onIn(events, k);
 // change one occurrence without touching the rest of a series
 function replaceOne(inst, next) {
   const base = events.find(x => x.id === inst.id);
   if (!base) return;
+  delete next.due;
   if (!base.rep) { events = events.map(x => x.id === inst.id ? next : x); return; }
-  const { rep, until, ex, ...single } = next;
+  const { rep, until, ex, doneDays, ...single } = next;
   events = events.map(x => x.id === base.id ? { ...base, ex: [...(base.ex || []), inst.date] } : x).concat({ ...single, id: uid() });
 }
 const isPast = ev => {
+  if (ev.task) return !!ev.done;   // open tasks never fade away
   const n = new Date(), t = key(n);
   return ev.date < t || (ev.date === t && ev.s != null && (ev.e ?? ev.s + 60) <= n.getHours()*60 + n.getMinutes());
 };
@@ -530,6 +564,8 @@ function tone(from, to, length = .12, volume = .07, delay = 0) {
 }
 const buzz = ms => { try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(ms); } catch {} };
 const SOUNDS = {
+  Ticked:  () => { tone(660, 990); tone(990, 1480, .16, .05, .08); buzz(20); },
+  Reopened: () => tone(520, 360),
   Added:   () => { tone(420, 760); tone(640, 1100, .14, .05, .07); buzz(15); },
   Moved:   () => { tone(520, 260, .1, .1); buzz(20); },
   Deleted: () => { tone(340, 110, .2); buzz(25); },
@@ -588,9 +624,48 @@ function addEvents(list) {
   if (fresh.some(f => PARTY.test(f.title))) confetti();
 }
 
+/* ---------- tasks ---------- */
+const EXAM = /\b(exams?|test|prelims?|[oan][- ]levels?)\b/i;
+const countsDown = ev => ev.countdown ?? (!ev.task && !ev.rep && EXAM.test(ev.title));
+function toggleDone(inst) {
+  const base = events.find(x => x.id === inst.id);
+  if (!base) return;
+  const done = !inst.done, t = key(today());
+  let next;
+  if (base.rep) {
+    const others = (base.doneDays || []).filter(d => d !== inst.date);
+    next = { ...base, doneDays: done ? [...others, inst.date] : others };
+  } else {
+    // something finished late counts towards today
+    next = { ...base, done, date: done && isLate(base) ? t : base.date };
+  }
+  change(done ? `Ticked off ${base.title}` : `Reopened ${base.title}`, () => events = events.map(x => x.id === base.id ? next : x));
+  const left = on(t).filter(x => x.task);
+  if (done && left.length > 1 && left.every(x => x.done)) confetti();
+}
+function withTick(node, ev) {
+  if (!ev.task) return node;
+  node.classList.toggle('done', !!ev.done);
+  const tick = el('span', 'tick' + (ev.done ? ' on' : ''));
+  tick.setAttribute('role', 'checkbox'); tick.setAttribute('aria-checked', !!ev.done); tick.setAttribute('aria-label', `Done: ${ev.title}`);
+  tick.tabIndex = 0;
+  tick.addEventListener('pointerdown', e => e.stopPropagation());
+  tick.addEventListener('click', e => { e.stopPropagation(); toggleDone(ev); });
+  tick.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleDone(ev); } });
+  node.prepend(tick);
+  return node;
+}
+
 /* ---------- quick add box ---------- */
+let asTask = false;
+$('asTask').onclick = () => {
+  asTask = !asTask;
+  $('asTask').classList.toggle('armed', asTask);
+  $('asTask').setAttribute('aria-pressed', asTask);
+  showPreview(); box.focus();
+};
 const box = $('box');
-const lines = () => box.value.split('\n').filter(l => l.trim()).map(parse);
+const lines = () => box.value.split('\n').filter(l => l.trim()).map(parse).map(x => asTask ? { ...x, task: true } : x);
 function showPreview() {
   box.style.height = 'auto';
   box.style.height = box.value ? box.scrollHeight + 'px' : '40px';
@@ -600,7 +675,7 @@ function showPreview() {
     return;
   }
   $('preview').textContent = list.map(x => x.title
-    ? `${x.title} · ${niceDate(x.date)} · ${span(x)}${x.rep ? ` · ${REP_TEXT[x.rep]}` : ''}${warning([{id:'new', ...x}])}`
+    ? `${x.title} · ${niceDate(x.date)} · ${span(x)}${x.rep ? ` · ${REP_TEXT[x.rep]}` : ''}${x.task ? ' · task' : ''}${warning([{id:'new', ...x}])}`
     : 'Add a name for this one').join('\n');
 }
 function submit() {
@@ -703,6 +778,7 @@ function openEditor(ev) {
   $('eStart').value = hhmm(ev.s); $('eEnd').value = hhmm(ev.e);
   $('eRep').value = base?.rep || ''; $('eUntil').value = base?.until || '';
   $('eAllRow').hidden = !base?.rep; $('eAll').checked = false;
+  $('eTask').checked = !!ev.task; $('eCount').checked = countsDown(ev);
   $('editor').showModal();
 }
 $('editForm').onsubmit = () => {
@@ -712,13 +788,16 @@ $('editForm').onsubmit = () => {
   const base = events.find(x => x.id === editing.id);
   if (!base) return;
   const next = { id: base.id, title: $('eTitle').value.trim() || 'Untitled', date: $('eDate').value, s, e };
+  if ($('eTask').checked) Object.assign(next, { task: true, done: !!base.done, doneDays: base.doneDays || [] });
+  // only remember the countdown box if it differs from the automatic choice
+  if ($('eCount').checked !== (!next.task && !$('eRep').value && EXAM.test(next.title))) next.countdown = $('eCount').checked;
   const rule = $('eRep').value, until = $('eUntil').value;
   if (rule) Object.assign(next, { rep: rule, ...(until && { until }), ex: base.ex || [] });
   const oneOnly = base.rep && !$('eAll').checked;
   change('Saved' + warning([next]), () => {
     if (oneOnly) return replaceOne(editing, next);
     // for a whole series, keep its first date unless the date was changed
-    if (base.rep && next.date === editing.date) next.date = base.date;
+    if ((base.rep || editing.due) && next.date === editing.date) next.date = base.date;
     events = events.map(x => x.id === base.id ? next : x);
   });
 };
@@ -885,7 +964,7 @@ function renderTimeline() {
       all.append(here);
     }
     on(view.date).filter(x => x.s == null).forEach(ev => {
-      const b = el('button', 'chip', ev.title); b.onclick = () => openEditor(ev); all.append(tint(b, ev));
+      const b = el('button', 'chip', ev.title); b.onclick = () => openEditor(ev); all.append(withTick(tint(b, ev), ev));
     });
   }
 
@@ -916,6 +995,7 @@ function renderTimeline() {
         const time = el('span', 'soft', ' ' + span(ev));
         b.append(el('b', '', ev.title), time);
         if (clashWith(ev)) b.append(el('span', 'tag', 'overlaps'));
+        withTick(b, ev);
         const length = ev.e == null ? null : ev.e - ev.s;
         const target = (dx, dy) => {
           const width = (line.clientWidth - gutter) / n;
@@ -998,7 +1078,13 @@ function gripFor(block, ev, time) {
 const empty = (_, text) => el('p', 'empty', text);
 function item(ev) {
   const b = tint(el('button', 'item' + (isPast(ev) ? ' past' : '')), ev);
-  b.append(el('div', '', ev.title), el('div', 'soft', `${span(ev)}${ev.rep ? ' · repeats' : ''}${clashWith(ev) ? ' · overlaps' : ''}`));
+  const words = el('div'), note = el('div', 'soft', `${span(ev)}${ev.rep ? ' · repeats' : ''}${clashWith(ev) ? ' · overlaps' : ''}`);
+  if (ev.task && ev.s == null) note.textContent = ev.done ? 'Done' : 'To do';
+  if (ev.due) note.append(el('span', 'overdue', ` · overdue from ${niceDate(ev.due)}`));
+  words.style.display = 'inline-block';
+  words.append(el('div', 'what', ev.title), note);
+  b.append(words);
+  withTick(b, ev);
   b.onclick = () => openEditor(ev);
   return b;
 }
@@ -1096,7 +1182,7 @@ function renderHome() {
   const n = new Date(), t = key(n), now = n.getHours()*60 + n.getMinutes();
   $('countNum').textContent = on(t).length;
   let next;
-  for (const k of daysAhead(400)) if ((next = on(k).find(x => !isPast(x)))) break;
+  for (const k of daysAhead(400)) if ((next = on(k).find(x => !isPast(x) && !(x.task && x.s == null)))) break;
   const d = fromKey(next ? next.date : t);
   const cover = el('button', 'cover'), info = el('div', 'info');
   cover.append(
@@ -1124,6 +1210,28 @@ function renderHome() {
   } else info.append(el('div', 'meter'));
   info.append(outline('<path d="M12 5v14M5 12h14"/>', 'Add event', openAdd));
   $('nextUp').replaceChildren(cover, info);
+
+  const tasks = on(t).filter(x => x.task), finished = tasks.filter(x => x.done).length;
+  const todo = $('todo'); todo.replaceChildren();
+  if (tasks.length) {
+    const head = el('div', 'row spread');
+    head.append(el('h2', '', 'To do today'), el('span', 'soft', `${finished} of ${tasks.length} done`));
+    todo.append(head);
+    for (const ev of tasks.sort((a, b) => a.done - b.done)) {
+      const b = item(ev); b.onclick = () => openEditor(ev); todo.append(b);
+    }
+  }
+  const exams = events.filter(x => !x.rep && !x.done && x.date >= t && countsDown(x)).sort(byTime).slice(0, 4);
+  const counts2 = $('countdowns'); counts2.replaceChildren();
+  if (exams.length) counts2.append(el('h2', '', 'Countdowns'));
+  for (const ev of exams) {
+    const days = Math.round((fromKey(ev.date) - today())/864e5), b = el('button', 'count'), left = el('div'), num = el('b', '', days || 'Today');
+    left.append(el('div', '', ev.title), el('div', 'soft', niceDate(ev.date)));
+    if (days) num.append(el('small', '', days === 1 ? 'day' : 'days'));
+    b.append(tint(left, ev), num);
+    b.onclick = () => openEditor(ev);
+    counts2.append(b);
+  }
 
   // this week: one bar per day, taller for busier days
   const week = daysAhead(7), counts = week.map(k => on(k).length), most = Math.max(...counts, 1);
